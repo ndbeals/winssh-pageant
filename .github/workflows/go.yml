@@ -32,7 +32,6 @@ jobs:
       uses: docker://morphy/revive-action:v2
       with:
         config: resources/revive.toml
-        entrypoint: /entrypoint.sh
         
     - name: Check formatting
       run: test -z $(gofmt -l .) || (gofmt -l . && exit 1)
@@ -41,4 +40,6 @@ jobs:
       run: go build -v .
 
     - name: Test
-      run: go test -v .
+      run: go test -v . ./openssh
+      env:
+        GOOS: linux
