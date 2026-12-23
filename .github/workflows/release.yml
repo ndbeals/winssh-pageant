@@ -4,103 +4,119 @@ on:
   workflow_dispatch:
     inputs:
       releaseVersion:
-        description: 'Release Version'
+        description: 'Release Version, such as v2.4.1 or v2.4.1-rc1 for a prerelease'
         required: true
       prevVersion:
         description: 'Previous Tag'
         required: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.releaseVersion }}
+
 jobs:
   build:
     name: Build
     runs-on: windows-latest
     steps:
 
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@v7
+
+    # A release for an existing tag would point at that tag's commit, not at what is built here
+    - name: Check the version
+      shell: pwsh
+      run: |
+        if ($env:VERSION -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
+          throw "'$env:VERSION' is not a version like v1.2.3 or v1.2.3-rc1"
+        }
+        $tag = git ls-remote origin "refs/tags/$env:VERSION" "refs/tags/$env:VERSION^{}"
+        if ($tag -and -not ($tag -match "^$env:GITHUB_SHA\s")) {
+          throw "The tag $env:VERSION already exists on another commit"
+        }
+
     - name: Set up Go 1.x
-      uses: actions/setup-go@v2
+      uses: actions/setup-go@v7
       with:
         go-version: ^1.19
-      id: go
 
-    # https://github.com/felixrieseberg/electron-wix-msi/issues/1#issuecomment-674598795
-    # https://docs.github.com/en/free-pro-team@latest/actions/reference/workflow-commands-for-github-actions#adding-a-system-path
-    # https://stackoverflow.com/a/64831469
-    # https://github.community/t/set-path-for-wix-toolset-in-windows-runner/154708
+    # https://docs.github.com/en/actions/reference/workflow-commands-for-github-actions#adding-a-system-path
     - name: Set WiX Toolset path for candle and light
-      run: echo "C:\Program Files (x86)\WiX Toolset v3.11\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-    - name: Install UPX
-      run: |
-        Invoke-WebRequest -Uri "https://github.com/upx/upx/releases/download/v3.96/upx-3.96-win64.zip" -OutFile "upx.zip";
-        $fileInfo = Expand-Archive -Path "upx.zip" -DestinationPath "./" -PassThru -Force;
-        $upxPath = $fileInfo[0].Directory;
-        Write-Output "$upxPath" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append;
-
-    - name: Check out code into the Go module directory
-      uses: actions/checkout@v3
+      run: Join-Path $env:WIX bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
     - name: Get dependencies
       run: go get -v -t -d ./...
-    
+
     - name: goversioninfo install
-      run: go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@latest
+      run: go install github.com/josephspurrier/goversioninfo/cmd/goversioninfo@v1.7.0
     - name: go-msi install
-      run: go install github.com/mh-cbon/go-msi@latest
+      run: go install github.com/mh-cbon/go-msi@9625c3dd3939
 
     - name: Release Build
-      run: .\build.ps1 -release -ver ${{ github.event.inputs.releaseVersion }}
+      run: .\build.ps1 -release -ver $env:VERSION
       shell: pwsh
-      
+
     - name: Upload checksums
-      uses: actions/upload-artifact@v2.2.2
+      uses: actions/upload-artifact@v7
       with:
         name: checksums
         path: checksums.md
-        
+        if-no-files-found: error
+
     - name: Upload Binaries
-      uses: actions/upload-artifact@v2.2.2
+      uses: actions/upload-artifact@v7
       with:
         name: release
         path: release/
+        if-no-files-found: error
 
   create_release:
     name: Create Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: read
+      pull-requests: read
     steps:
 
     - name: Download Binaries
-      uses: actions/download-artifact@v2
+      uses: actions/download-artifact@v8
       with:
         name: release
-    
+
     - name: Download Checksums
-      uses: actions/download-artifact@v2.0.8
+      uses: actions/download-artifact@v8
       with:
         name: checksums
-      
+
     - name: Build Changelog
-      id: build_changelog
-      uses: heinrichreimer/github-changelog-generator-action@v2.1.1
+      uses: heinrichreimer/github-changelog-generator-action@e60b5a2bd9fcd88dadf6345ff8327863fb8b490f # v2.4
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
-        sinceTag: ${{ github.events.inputs.prevVersion }}
-        
+        sinceTag: ${{ inputs.prevVersion }}
+        futureRelease: ${{ inputs.releaseVersion }}
+
+    # The action's changelog output is mangled, and putting it in a script would run whatever
+    # is in an issue title, so use the file it writes
     - name: Merge Body
-      run: |
-        echo "${{ steps.build_changelog.outputs.changelog}}" > changelog.md
-        cat checksums.md >> changelog.md
-        
+      run: cat CHANGELOG.md checksums.md > body.md
+
     - name: Release
-      uses: softprops/action-gh-release@v1
+      uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
       with:
-        body_path: changelog.md
+        body_path: body.md
         draft: true
-        name: Release ${{ github.event.inputs.releaseVersion }}
-        tag_name: ${{ github.event.inputs.releaseVersion }}
+        # Versions like v2.4.0-rc1 are prereleases: never "latest", and they don't go to winget
+        prerelease: ${{ contains(inputs.releaseVersion, '-') }}
+        name: Release ${{ inputs.releaseVersion }}
+        tag_name: ${{ inputs.releaseVersion }}
+        target_commitish: ${{ github.sha }}
+        fail_on_unmatched_files: true
         files: |
-          winssh-pageant-${{ github.event.inputs.releaseVersion }}_amd64.zip
-          winssh-pageant-${{ github.event.inputs.releaseVersion }}_386.zip
-          winssh-pageant-${{ github.event.inputs.releaseVersion }}_amd64.msi
-          winssh-pageant-${{ github.event.inputs.releaseVersion }}_386.msi
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          winssh-pageant-${{ inputs.releaseVersion }}_amd64.zip
+          winssh-pageant-${{ inputs.releaseVersion }}_386.zip
+          winssh-pageant-${{ inputs.releaseVersion }}_amd64.msi
+          winssh-pageant-${{ inputs.releaseVersion }}_386.msi
