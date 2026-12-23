@@ -29,8 +29,12 @@ This has been tested on Windows 10 2004 using WSL2. Earlier versions of windows 
 
 WinSSH-Pageant now features an MSI installer for easy upgrading and install/uninstall actions. The installer will:
 
- 1. Create an appropriate, user-specific autostart entry which you can manager from Task Manager -> Startup tab
+ 1. Create an appropriate, user-specific autostart entry which you can manage from Task Manager -> Startup tab
  2. Autostart the application after the installer is finished
+
+Both the MSI and winget put `winssh-pageant.exe` in `%LOCALAPPDATA%\Programs\WinSSH-Pageant`.
+
+WinSSH-Pageant takes the place of PuTTY's Pageant, so don't run both. Run it as your normal user, not as administrator (programs which aren't elevated can have trouble reaching an elevated one), and don't install it to Program Files.
 
 ### Prerequisites
 
@@ -53,14 +57,19 @@ This application is now available in the offcial [Microsoft Package Manager: `wi
 
 For those who do not want an installer, there is also an option to download the compiled, standalone executable. [Download the latest .zip](https://github.com/ndbeals/winssh-pageant/releases/latest) and follow the [instructions for configuring autostart](#autostart)
 
+There are zips for amd64, 386 and arm64. ARM64 only comes as a zip, there is no MSI for it.
+
 # Usage
 
-Run the executable `winssh-pageant.exe`. There are two (optional) flags:
+Run the executable `winssh-pageant.exe`. There are three (optional) flags:
 
 - `--sshpipe` - name of the windows openssh agent pipe, default is: `\\.\pipe\openssh-ssh-agent`
 - `--no-pageant-pipe` - disable pageant named pipe proxying
+- `--verbose` - log to the terminal it was started from, for finding problems. Closing that terminal then stops it too, without this flag it keeps running and prints nothing
 
 ## Autostart
+
+The MSI and winget installs already set this up, these steps are only for the zip.
 
 Start Menu Autostart:
 
