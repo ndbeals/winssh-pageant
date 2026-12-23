@@ -10,6 +10,7 @@ type Pageant struct {
 
 	// This function is called when an incoming pageant key request is received.
 	// The result of the function is sent back to the requesting client.
+	// Pipe clients are served concurrently, so it must be safe to call from several goroutines.
 	PageantRequestHandler PageantRequestHandler
 }
 
