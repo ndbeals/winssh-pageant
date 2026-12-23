@@ -5,19 +5,15 @@ package pageant
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"log"
 	"net"
-	"os/user"
 	"runtime"
-	"strings"
 	"syscall"
 	"unsafe"
 
 	"encoding/binary"
-	"encoding/hex"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
@@ -81,7 +77,6 @@ const (
 	FILE_MAP_WRITE                   = 0x2
 
 	// Pageant consts
-	agentPipeName   = `\\.\pipe\pageant.%s.%s`
 	agentCopyDataID = 0x804e50ba
 	wndClassName    = "Pageant"
 )
@@ -257,32 +252,42 @@ func capiObfuscateString(realname string) string {
 	//revive:disable:unhandled-error  - pageant ignores errors
 	procCryptProtectMemory.Call(pDataIn, cbDataIn, dwFlags)
 
-	hash := sha256.Sum256(cryptdata)
-	return hex.EncodeToString(hash[:])
+	return capiStringHash(cryptdata)
+}
+
+// listenPageantPipe creates the named pipe where PuTTY looks for Pageant.
+func listenPageantPipe() (net.Listener, error) {
+	username, err := pipeUsername()
+	if err != nil {
+		return nil, err
+	}
+	sid, err := security.GetUserSID()
+	if err != nil {
+		return nil, err
+	}
+
+	return winio.ListenPipe(pipeName(username, capiObfuscateString(wndClassName)), &winio.PipeConfig{
+		// Access for this user only. PuTTY also insists that this user owns the pipe, and left
+		// to default the owner can be the Administrators group when we run elevated.
+		SecurityDescriptor: fmt.Sprintf("O:%[1]sD:P(A;;GA;;;%[1]s)", sid),
+	})
 }
 
 func (p *Pageant) pipeProxy() {
-	currentUser, err := user.Current()
+	listener, err := listenPageantPipe()
 	if err != nil {
-		log.Println(err)
+		log.Printf("Cannot create the pageant pipe: %v", err)
+		return
 	}
+	defer listener.Close()
 
-	namePart := strings.Split(currentUser.Username, `\`)[1]
-	pipeName := fmt.Sprintf(agentPipeName, namePart, capiObfuscateString(wndClassName))
-	listener, err := winio.ListenPipe(pipeName, nil)
-	if err != nil {
-		log.Println(err)
-	} else {
-		defer listener.Close()
-
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				log.Println(err)
-				return
-			}
-			go p.pipeListen(conn)
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println(err)
+			return
 		}
+		go p.pipeListen(conn)
 	}
 }
 
