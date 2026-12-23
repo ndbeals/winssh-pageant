@@ -12,10 +12,10 @@ const (
 	SSH_AGENT_FAIL        byte = 0x05
 )
 
-// maxAgentReplyLength is the largest length accepted in a reply from the agent, not counting the
+// AgentMaxReplyLength is the largest length accepted in a reply from the agent, not counting the
 // 4 byte prefix. It matches the limit OpenSSH enforces on both its agent and its clients.
 // Replies may be larger than AgentMaxMessageLength.
-const maxAgentReplyLength = 256 * 1024
+const AgentMaxReplyLength = 256 * 1024
 
 var genericFail = []byte{0x00, 0x00, 0x00, 0x01, SSH_AGENT_FAIL}
 
@@ -30,7 +30,7 @@ func readReply(r io.Reader) ([]byte, error) {
 	}
 	messageSize := binary.BigEndian.Uint32(messageSizeBuf)
 	// The size includes the type byte, so it cannot be 0
-	if messageSize == 0 || messageSize > maxAgentReplyLength {
+	if messageSize == 0 || messageSize > AgentMaxReplyLength {
 		return genericFail, fmt.Errorf("invalid message size %d", messageSize)
 	}
 

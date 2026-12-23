@@ -49,7 +49,7 @@ func TestReadReply(t *testing.T) {
 	// SSH_AGENT_IDENTITIES_ANSWER with no keys
 	normal := message(12, []byte{0, 0, 0, 0})
 	// more than AgentMaxMessageLength, which only limits requests
-	large := message(12, bytes.Repeat([]byte{0xab}, maxAgentReplyLength-1))
+	large := message(12, bytes.Repeat([]byte{0xab}, AgentMaxReplyLength-1))
 
 	tests := []struct {
 		name   string
@@ -111,7 +111,7 @@ func TestReadReplyInvalidSize(t *testing.T) {
 		size uint32
 	}{
 		{"zero", 0},
-		{"one over the limit", maxAgentReplyLength + 1},
+		{"one over the limit", AgentMaxReplyLength + 1},
 		{"largest uint32", 1<<32 - 1},
 	}
 	for _, tt := range tests {

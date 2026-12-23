@@ -5,6 +5,7 @@ package pageant
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,8 +13,6 @@ import (
 	"runtime"
 	"syscall"
 	"unsafe"
-
-	"encoding/binary"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
@@ -200,30 +199,32 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 			}
 			defer windows.UnmapViewOfFile(sharedMemory)
 
-			sharedMemoryArray := (*[openssh.AgentMaxMessageLength]byte)(unsafe.Pointer(sharedMemory))
-
-			size := binary.BigEndian.Uint32(sharedMemoryArray[:4]) + 4 // +4 for the size uint itself
-			if size > openssh.AgentMaxMessageLength {
+			// The client created the shared memory, so find out how much of it there is
+			size, err := viewSize(sharedMemory)
+			if err != nil {
+				log.Println(err)
 				return 0
 			}
+			view := unsafe.Slice((*byte)(unsafe.Pointer(sharedMemory)), size)
 
-			debug.Printf("WM_COPYDATA: request %s", debug.Message(sharedMemoryArray[:size]))
+			request, err := viewRequest(view)
+			if err != nil {
+				log.Printf("WM_COPYDATA: %v", err)
+				return 0
+			}
+			debug.Printf("WM_COPYDATA: request %s, shared memory %d bytes", debug.Message(request), size)
 
 			// Query the windows OpenSSH agent via the windows named pipe
-			result, err := p.PageantRequestHandler(p, sharedMemoryArray[:size])
+			result, err := p.PageantRequestHandler(p, request)
 			if err != nil {
 				log.Printf("Error in PageantRequestHandler: %+v\n", err)
 				return 0
 			}
 			debug.Printf("WM_COPYDATA: reply %s", debug.Message(result))
-			copy(sharedMemoryArray[:], result)
-
-			// success, explicitly Clean up some resources (better to be certain it get's GC'd)
-			ourself = nil
-			ourself2 = nil
-			mapOwner = nil
-			sharedMemoryArray = nil
-			result = nil
+			if !writeViewReply(view, result) {
+				log.Printf("WM_COPYDATA: %d byte reply doesn't fit in %d bytes of shared memory, sent a failure",
+					len(result), size)
+			}
 
 			return 1
 		}
@@ -298,20 +299,13 @@ func (p *Pageant) pipeListen(pageantConn net.Conn) {
 	reader := bufio.NewReader(pageantConn)
 
 	for {
-		lenBuf := make([]byte, 4)
-		_, err := io.ReadFull(reader, lenBuf)
+		request, err := readRequest(reader)
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				log.Printf("Pipe: %v", err)
+			}
 			return
 		}
-
-		bufferLen := binary.BigEndian.Uint32(lenBuf)
-		readBuf := make([]byte, bufferLen)
-		_, err = io.ReadFull(reader, readBuf)
-		if err != nil {
-			return
-		}
-
-		request := append(lenBuf, readBuf...)
 		debug.Printf("Pipe: request %s", debug.Message(request))
 
 		result, err := p.PageantRequestHandler(p, request)
