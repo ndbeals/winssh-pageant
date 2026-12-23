@@ -1,0 +1,178 @@
+package pageant
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
+
+	"github.com/ndbeals/winssh-pageant/internal/security"
+	"github.com/ndbeals/winssh-pageant/internal/win"
+)
+
+var procSendMessage = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW")
+
+func mapMemory(t *testing.T, size uint32, name *uint16) uintptr {
+	t.Helper()
+	mapping, err := windows.CreateFileMapping(windows.InvalidHandle, nil, windows.PAGE_READWRITE, 0, size, name)
+	if err != nil {
+		t.Fatalf("CreateFileMapping: %v", err)
+	}
+	t.Cleanup(func() { windows.CloseHandle(mapping) })
+
+	addr, err := windows.MapViewOfFile(mapping, windows.FILE_MAP_WRITE, 0, 0, 0)
+	if err != nil {
+		t.Fatalf("MapViewOfFile: %v", err)
+	}
+	t.Cleanup(func() { windows.UnmapViewOfFile(addr) })
+	return addr
+}
+
+func TestViewSize(t *testing.T) {
+	// PuTTY's mappings are 8 KiB up to 0.70 and 256 KiB since
+	for _, size := range []uint32{4096, 8192, 10000, 262144} {
+		got, err := viewSize(mapMemory(t, size, nil))
+		if err != nil {
+			t.Fatalf("viewSize: %v", err)
+		}
+		// views are made of whole pages
+		if want := int(size+4095) / 4096 * 4096; got != want {
+			t.Errorf("viewSize() of a %d byte mapping = %d, want %d", size, got, want)
+		}
+	}
+}
+
+func TestPipeUsername(t *testing.T) {
+	name, err := pipeUsername()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name == "" || strings.ContainsAny(name, `\@`) {
+		t.Errorf("pipeUsername() = %q, want a bare user name", name)
+	}
+}
+
+// PuTTY refuses to use a pipe which isn't owned by the user it runs as. That isn't the default
+// for an elevated process, which is what CI runs as.
+func TestPageantPipeSecurity(t *testing.T) {
+	listener, err := listenPageantPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.Copy(io.Discard, conn)
+	}()
+
+	conn, err := winio.DialPipe(listener.Addr().String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	handle := windows.Handle(conn.(interface{ Fd() uintptr }).Fd())
+	got, err := windows.GetSecurityInfo(handle, windows.SE_KERNEL_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	user, err := security.GetUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := security.GetDefaultSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("user %s, default owner %s, pipe %s", user, owner, got)
+
+	want, err := windows.SecurityDescriptorFromString(fmt.Sprintf("O:%[1]sD:P(A;;FA;;;%[1]s)", user))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.String() != want.String() {
+		t.Errorf("pipe security = %s, want %s", got, want)
+	}
+}
+
+// Send WM_COPYDATA requests the way PuTTY does, with different amounts of shared memory.
+func TestCopyData(t *testing.T) {
+	if doesPageantWindowExist() {
+		t.Skip("Pageant is running")
+	}
+
+	// longer than an 8 KiB mapping, and than the limit on requests
+	reply := prefixed(20000)
+	requests := make(chan []byte, 1)
+	p := New("", false, func(_ *Pageant, request []byte) ([]byte, error) {
+		requests <- append([]byte(nil), request...)
+		return reply, nil
+	})
+	go p.Run()
+
+	var window win.HWND
+	for start := time.Now(); window == 0; window = win.FindWindow(wndClassNamePtr, nil) {
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("no Pageant window")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	request := []byte{0, 0, 0, 1, 11}
+	tests := []struct {
+		size uint32
+		want []byte
+	}{
+		{4096, agentFailure},
+		{8192, agentFailure},
+		{65536, reply},
+		{262144, reply},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprint(tt.size), func(t *testing.T) {
+			name := fmt.Sprintf("PageantRequestTest%d", tt.size)
+			wideName, err := windows.UTF16PtrFromString(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := mapMemory(t, tt.size, wideName)
+			view := unsafe.Slice((*byte)(unsafe.Pointer(addr)), tt.size)
+			copy(view, request)
+
+			ansiName, err := windows.BytePtrFromString(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := copyDataStruct{
+				dwData: agentCopyDataID,
+				cbData: uint32(len(name) + 1),
+				lpData: uintptr(unsafe.Pointer(ansiName)),
+			}
+			ret, _, _ := procSendMessage.Call(uintptr(window), win.WM_COPYDATA, 0, uintptr(unsafe.Pointer(&data)))
+			runtime.KeepAlive(ansiName)
+			if ret != 1 {
+				t.Fatalf("SendMessage = %d, want 1", ret)
+			}
+
+			if got := <-requests; !bytes.Equal(got, request) {
+				t.Errorf("handler got %x, want %x", got, request)
+			}
+			if !bytes.Equal(view[:len(tt.want)], tt.want) {
+				t.Errorf("shared memory starts %x, want %x", view[:8], tt.want[:5])
+			}
+		})
+	}
+}

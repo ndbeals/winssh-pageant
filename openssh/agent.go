@@ -5,22 +5,25 @@ package openssh
 
 import (
 	"errors"
-	"fmt"
+	"log"
 	"time"
 
 	"github.com/Microsoft/go-winio"
+
+	"github.com/ndbeals/winssh-pageant/internal/debug"
 )
 
 // QueryAgent provides a way to query the named windows openssh agent pipe
 func QueryAgent(pipeName string, buf []byte) (result []byte, err error) {
 	if len(buf) > AgentMaxMessageLength {
-		fmt.Println("message too long")
+		log.Printf("message too long: %d bytes", len(buf))
 		return genericFail, nil
 	}
 
+	start := time.Now()
 	conn, err := winio.DialPipe(pipeName, nil)
 	if err != nil {
-		fmt.Printf("cannot connect to pipe %s: %s\n", pipeName, err.Error())
+		log.Printf("cannot connect to pipe %s: %s\n", pipeName, err.Error())
 		return genericFail, nil
 	}
 	defer conn.Close()
@@ -29,20 +32,22 @@ func QueryAgent(pipeName string, buf []byte) (result []byte, err error) {
 
 	_, err = conn.Write(buf)
 	if err != nil {
-		fmt.Printf("cannot write ssh client request to agent pipe %s: %s\n", pipeName, err.Error())
+		log.Printf("cannot write ssh client request to agent pipe %s: %s\n", pipeName, err.Error())
 		return genericFail, nil
 	}
 
 	conn.SetDeadline(time.Now().Add(time.Second * 60)) // Update deadline
+	debug.Printf("Agent: sent request %s to %s", debug.Message(buf), pipeName)
 	result, err = readReply(conn)
 	if err != nil {
 		switch {
 		case errors.Is(err, winio.ErrTimeout):
-			fmt.Printf("Timeout waiting for user input %s: %s\n", pipeName, err.Error())
+			log.Printf("Timeout waiting for user input %s: %s\n", pipeName, err.Error())
 		default:
-			fmt.Printf("Cannot read reply from pipe %s: %s\n", pipeName, err.Error())
+			log.Printf("Cannot read reply from pipe %s: %s\n", pipeName, err.Error())
 		}
 	}
+	debug.Printf("Agent: reply %s after %s", debug.Message(result), time.Since(start).Round(time.Millisecond))
 
 	// result is genericFail if reading failed, so the client still gets an answer
 	return result, nil

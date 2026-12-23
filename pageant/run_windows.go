@@ -5,23 +5,19 @@ package pageant
 
 import (
 	"bufio"
-	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
-	"os/user"
 	"runtime"
-	"strings"
 	"syscall"
 	"unsafe"
-
-	"encoding/binary"
-	"encoding/hex"
 
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 
+	"github.com/ndbeals/winssh-pageant/internal/debug"
 	"github.com/ndbeals/winssh-pageant/internal/security"
 	"github.com/ndbeals/winssh-pageant/internal/win"
 	"github.com/ndbeals/winssh-pageant/openssh"
@@ -32,12 +28,6 @@ var defaultHandlerFunc = func(p *Pageant, result []byte) ([]byte, error) {
 }
 
 func (p *Pageant) Run() {
-
-	err := win.FixConsoleIfNeeded()
-	if err != nil {
-		log.Printf("FixConsoleOutput: %v\n", err)
-	}
-
 	// Check if any application claiming to be a Pageant Window is already running
 	if doesPageantWindowExist() {
 		log.Println("This application is already running, exiting.")
@@ -62,6 +52,8 @@ func (p *Pageant) Run() {
 	//nolint:gosec
 	msg := (*win.MSG)(unsafe.Pointer(hglobal))
 
+	debug.Printf("Waiting for requests")
+
 	// main message loop
 	for win.GetMessage(msg, pageantWindow, 0, 0) > 0 {
 		win.TranslateMessage(msg)
@@ -81,7 +73,6 @@ const (
 	FILE_MAP_WRITE                   = 0x2
 
 	// Pageant consts
-	agentPipeName   = `\\.\pipe\pageant.%s.%s`
 	agentCopyDataID = 0x804e50ba
 	wndClassName    = "Pageant"
 )
@@ -196,6 +187,7 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 				return 0
 			}
 			if !windows.EqualSid(mapOwner, ourself) && !windows.EqualSid(mapOwner, ourself2) {
+				log.Printf("WM_COPYDATA: ignoring shared memory owned by %s", mapOwner)
 				return 0
 			}
 
@@ -207,27 +199,32 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 			}
 			defer windows.UnmapViewOfFile(sharedMemory)
 
-			sharedMemoryArray := (*[openssh.AgentMaxMessageLength]byte)(unsafe.Pointer(sharedMemory))
-
-			size := binary.BigEndian.Uint32(sharedMemoryArray[:4]) + 4 // +4 for the size uint itself
-			if size > openssh.AgentMaxMessageLength {
+			// The client created the shared memory, so find out how much of it there is
+			size, err := viewSize(sharedMemory)
+			if err != nil {
+				log.Println(err)
 				return 0
 			}
+			view := unsafe.Slice((*byte)(unsafe.Pointer(sharedMemory)), size)
+
+			request, err := viewRequest(view)
+			if err != nil {
+				log.Printf("WM_COPYDATA: %v", err)
+				return 0
+			}
+			debug.Printf("WM_COPYDATA: request %s, shared memory %d bytes", debug.Message(request), size)
 
 			// Query the windows OpenSSH agent via the windows named pipe
-			result, err := p.PageantRequestHandler(p, sharedMemoryArray[:size])
+			result, err := p.PageantRequestHandler(p, request)
 			if err != nil {
 				log.Printf("Error in PageantRequestHandler: %+v\n", err)
 				return 0
 			}
-			copy(sharedMemoryArray[:], result)
-
-			// success, explicitly Clean up some resources (better to be certain it get's GC'd)
-			ourself = nil
-			ourself2 = nil
-			mapOwner = nil
-			sharedMemoryArray = nil
-			result = nil
+			debug.Printf("WM_COPYDATA: reply %s", debug.Message(result))
+			if !writeViewReply(view, result) {
+				log.Printf("WM_COPYDATA: %d byte reply doesn't fit in %d bytes of shared memory, sent a failure",
+					len(result), size)
+			}
 
 			return 1
 		}
@@ -257,32 +254,43 @@ func capiObfuscateString(realname string) string {
 	//revive:disable:unhandled-error  - pageant ignores errors
 	procCryptProtectMemory.Call(pDataIn, cbDataIn, dwFlags)
 
-	hash := sha256.Sum256(cryptdata)
-	return hex.EncodeToString(hash[:])
+	return capiStringHash(cryptdata)
+}
+
+// listenPageantPipe creates the named pipe where PuTTY looks for Pageant.
+func listenPageantPipe() (net.Listener, error) {
+	username, err := pipeUsername()
+	if err != nil {
+		return nil, err
+	}
+	sid, err := security.GetUserSID()
+	if err != nil {
+		return nil, err
+	}
+
+	return winio.ListenPipe(pipeName(username, capiObfuscateString(wndClassName)), &winio.PipeConfig{
+		// Access for this user only. PuTTY also insists that this user owns the pipe, and left
+		// to default the owner can be the Administrators group when we run elevated.
+		SecurityDescriptor: fmt.Sprintf("O:%[1]sD:P(A;;GA;;;%[1]s)", sid),
+	})
 }
 
 func (p *Pageant) pipeProxy() {
-	currentUser, err := user.Current()
+	listener, err := listenPageantPipe()
 	if err != nil {
-		log.Println(err)
+		log.Printf("Cannot create the pageant pipe: %v", err)
+		return
 	}
+	defer listener.Close()
+	debug.Printf("Listening on pageant pipe %s", listener.Addr())
 
-	namePart := strings.Split(currentUser.Username, `\`)[1]
-	pipeName := fmt.Sprintf(agentPipeName, namePart, capiObfuscateString(wndClassName))
-	listener, err := winio.ListenPipe(pipeName, nil)
-	if err != nil {
-		log.Println(err)
-	} else {
-		defer listener.Close()
-
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				log.Println(err)
-				return
-			}
-			go p.pipeListen(conn)
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println(err)
+			return
 		}
+		go p.pipeListen(conn)
 	}
 }
 
@@ -291,27 +299,25 @@ func (p *Pageant) pipeListen(pageantConn net.Conn) {
 	reader := bufio.NewReader(pageantConn)
 
 	for {
-		lenBuf := make([]byte, 4)
-		_, err := io.ReadFull(reader, lenBuf)
+		request, err := readRequest(reader)
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				log.Printf("Pipe: %v", err)
+			}
 			return
 		}
+		debug.Printf("Pipe: request %s", debug.Message(request))
 
-		bufferLen := binary.BigEndian.Uint32(lenBuf)
-		readBuf := make([]byte, bufferLen)
-		_, err = io.ReadFull(reader, readBuf)
-		if err != nil {
-			return
-		}
-
-		result, err := p.PageantRequestHandler(p, append(lenBuf, readBuf...))
+		result, err := p.PageantRequestHandler(p, request)
 		if err != nil {
 			log.Printf("Pipe: Error in PageantRequestHandler: %+v\n", err)
 			return
 		}
+		debug.Printf("Pipe: reply %s", debug.Message(result))
 
 		_, err = pageantConn.Write(result)
 		if err != nil {
+			debug.Printf("Pipe: cannot send reply: %v", err)
 			return
 		}
 	}
