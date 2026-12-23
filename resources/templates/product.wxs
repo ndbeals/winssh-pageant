@@ -23,8 +23,9 @@
         <Property Id="ARPPRODUCTICON" Value="icon.ico" />
 
         <Upgrade Id="{{.UpgradeCode}}">
-            <UpgradeVersion Minimum="{{.VersionOk}}" OnlyDetect="yes" Property="NEWERVERSIONDETECTED" />
-            <UpgradeVersion Minimum="0.0.0" Maximum="{{.VersionOk}}" IncludeMinimum="yes" IncludeMaximum="no" Property="OLDERVERSIONBEINGUPGRADED" />
+            <!-- A prerelease such as 2.4.0-rc1 has the same MSI version as 2.4.0, so the same version has to replace it -->
+            <UpgradeVersion Minimum="{{.VersionOk}}" IncludeMinimum="no" OnlyDetect="yes" Property="NEWERVERSIONDETECTED" />
+            <UpgradeVersion Minimum="0.0.0" Maximum="{{.VersionOk}}" IncludeMinimum="yes" IncludeMaximum="yes" Property="OLDERVERSIONBEINGUPGRADED" />
         </Upgrade>
         <Condition Message="A newer version of this software is already installed.">NOT NEWERVERSIONDETECTED</Condition>
 

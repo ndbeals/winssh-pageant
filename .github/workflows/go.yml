@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ master ]
 
+permissions:
+  contents: read
+
 jobs:
 
   build:
@@ -16,14 +19,14 @@ jobs:
       GOARCH: amd64
 
     steps:
+    - name: Check out code into the Go module directory
+      uses: actions/checkout@v7
+
     - name: Set up Go 1.x
-      uses: actions/setup-go@v2
+      uses: actions/setup-go@v7
       with:
         go-version: ^1.19
       id: go
-
-    - name: Check out code into the Go module directory
-      uses: actions/checkout@v2
 
     - name: Get dependencies
       run: go get -v -t -d ./...
