@@ -18,6 +18,7 @@ import (
 	"github.com/Microsoft/go-winio"
 	"golang.org/x/sys/windows"
 
+	"github.com/ndbeals/winssh-pageant/internal/debug"
 	"github.com/ndbeals/winssh-pageant/internal/security"
 	"github.com/ndbeals/winssh-pageant/internal/win"
 	"github.com/ndbeals/winssh-pageant/openssh"
@@ -28,12 +29,6 @@ var defaultHandlerFunc = func(p *Pageant, result []byte) ([]byte, error) {
 }
 
 func (p *Pageant) Run() {
-
-	err := win.FixConsoleIfNeeded()
-	if err != nil {
-		log.Printf("FixConsoleOutput: %v\n", err)
-	}
-
 	// Check if any application claiming to be a Pageant Window is already running
 	if doesPageantWindowExist() {
 		log.Println("This application is already running, exiting.")
@@ -57,6 +52,8 @@ func (p *Pageant) Run() {
 	hglobal := win.GlobalAlloc(0, unsafe.Sizeof(win.MSG{}))
 	//nolint:gosec
 	msg := (*win.MSG)(unsafe.Pointer(hglobal))
+
+	debug.Printf("Waiting for requests")
 
 	// main message loop
 	for win.GetMessage(msg, pageantWindow, 0, 0) > 0 {
@@ -191,6 +188,7 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 				return 0
 			}
 			if !windows.EqualSid(mapOwner, ourself) && !windows.EqualSid(mapOwner, ourself2) {
+				log.Printf("WM_COPYDATA: ignoring shared memory owned by %s", mapOwner)
 				return 0
 			}
 
@@ -209,12 +207,15 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 				return 0
 			}
 
+			debug.Printf("WM_COPYDATA: request %s", debug.Message(sharedMemoryArray[:size]))
+
 			// Query the windows OpenSSH agent via the windows named pipe
 			result, err := p.PageantRequestHandler(p, sharedMemoryArray[:size])
 			if err != nil {
 				log.Printf("Error in PageantRequestHandler: %+v\n", err)
 				return 0
 			}
+			debug.Printf("WM_COPYDATA: reply %s", debug.Message(result))
 			copy(sharedMemoryArray[:], result)
 
 			// success, explicitly Clean up some resources (better to be certain it get's GC'd)
@@ -280,6 +281,7 @@ func (p *Pageant) pipeProxy() {
 		return
 	}
 	defer listener.Close()
+	debug.Printf("Listening on pageant pipe %s", listener.Addr())
 
 	for {
 		conn, err := listener.Accept()
@@ -309,14 +311,19 @@ func (p *Pageant) pipeListen(pageantConn net.Conn) {
 			return
 		}
 
-		result, err := p.PageantRequestHandler(p, append(lenBuf, readBuf...))
+		request := append(lenBuf, readBuf...)
+		debug.Printf("Pipe: request %s", debug.Message(request))
+
+		result, err := p.PageantRequestHandler(p, request)
 		if err != nil {
 			log.Printf("Pipe: Error in PageantRequestHandler: %+v\n", err)
 			return
 		}
+		debug.Printf("Pipe: reply %s", debug.Message(result))
 
 		_, err = pageantConn.Write(result)
 		if err != nil {
+			debug.Printf("Pipe: cannot send reply: %v", err)
 			return
 		}
 	}
