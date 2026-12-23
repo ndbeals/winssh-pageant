@@ -1,0 +1,68 @@
+name: Windows
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v7
+
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: stable
+
+    # The end to end test needs an SSH server, and a key which only the Windows ssh-agent has
+    - name: Set up ssh-agent and sshd
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        $key = "$env:RUNNER_TEMP\id_ed25519"
+        ssh-keygen -q -t ed25519 -N "" -f $key
+        Set-Service ssh-agent -StartupType Manual
+        Start-Service ssh-agent
+        ssh-add $key
+        Remove-Item $key
+
+        $authorized = "$env:ProgramData\ssh\administrators_authorized_keys"
+        Copy-Item "$key.pub" $authorized
+        icacls $authorized /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"
+        Start-Service sshd
+
+        $fingerprint = (ssh-keygen -lf "$env:ProgramData\ssh\ssh_host_ed25519_key.pub").Split(' ')[1]
+        "SSH_HOSTKEY=$fingerprint" >> $env:GITHUB_ENV
+
+    # The hash is from the signed sha256sums of the release
+    - name: Download plink
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $plink = "$env:RUNNER_TEMP\plink.exe"
+        Invoke-WebRequest https://the.earth.li/~sgtatham/putty/0.85/w64/plink.exe -OutFile $plink -MaximumRetryCount 3 -RetryIntervalSec 10
+        if ((Get-FileHash $plink -Algorithm SHA256).Hash -ne '969f36879d5716aa1a9811f43a6a6510e8f08372dbeb9695b810b9c776f39c75') {
+          throw 'plink.exe does not have the expected checksum'
+        }
+        "PLINK=$plink" >> $env:GITHUB_ENV
+
+    # -p 1: there can only be one Pageant window at a time
+    - name: Test
+      run: go test -v -count=1 -p 1 ./...
+
+    - name: Test 386
+      run: go test -count=1 ./pageant
+      env:
+        GOARCH: '386'
