@@ -3,7 +3,7 @@ param (
     $BuildPath = ".\build",
 
     [string[]]
-    $Architectures = @("amd64","386"),
+    $Architectures = @("amd64","386","arm64"),
 
     [switch]
     $Release = $false,
@@ -53,6 +53,7 @@ if ($Release)
 
     Push-Location resources
     goversioninfo -ver-major ${verMajor} -ver-minor ${verMinor} -product-version ${ver} -product-ver-major ${verMajor} -product-ver-minor ${verMinor} -platform-specific
+    if ($LastExitCode -ne 0) { $returnValue = $LastExitCode }
     Pop-Location
 }
 
@@ -98,17 +99,26 @@ Foreach ($arch in $Architectures)
     if ($Release)
     {
         CreateStandaloneZip $buildDir $releaseDir $arch
-        
-        Push-Location $buildDir
-        $msiName = "winssh-pageant-${ver}_${arch}.msi"
-        go-msi make --path $buildDir\wix.json --src $buildDir\templates --out $buildDir\tmp --version $ver --arch $arch --msi "${releaseDir}\${msiName}"
-        Pop-Location
+        $zipName = "$ReleasePath-${ver}_$arch.zip"
 
         $checksum = (Get-FileHash -Algorithm SHA256 -Path "${buildDir}\${binary}").Hash
         Write-Output "| $arch | $binary | ``${checksum}`` |" | Out-File -FilePath checksums.md -Encoding utf8 -Append
 
-        $checksum = (Get-FileHash -Algorithm SHA256 -Path "${releaseDir}\${msiName}").Hash
-        Write-Output "| $arch | $msiName | ``$checksum`` |" | Out-File -FilePath checksums.md -Encoding utf8 -Append
+        $checksum = (Get-FileHash -Algorithm SHA256 -Path "${releaseDir}\${zipName}").Hash
+        Write-Output "| $arch | $zipName | ``$checksum`` |" | Out-File -FilePath checksums.md -Encoding utf8 -Append
+
+        # There is no MSI for arm64, the WiX template doesn't support it
+        if ($arch -ne "arm64")
+        {
+            Push-Location $buildDir
+            $msiName = "winssh-pageant-${ver}_${arch}.msi"
+            go-msi make --path $buildDir\wix.json --src $buildDir\templates --out $buildDir\tmp --version $ver --arch $arch --msi "${releaseDir}\${msiName}"
+            if ($LastExitCode -ne 0) { $returnValue = $LastExitCode }
+            Pop-Location
+
+            $checksum = (Get-FileHash -Algorithm SHA256 -Path "${releaseDir}\${msiName}").Hash
+            Write-Output "| $arch | $msiName | ``$checksum`` |" | Out-File -FilePath checksums.md -Encoding utf8 -Append
+        }
     }
 }
 

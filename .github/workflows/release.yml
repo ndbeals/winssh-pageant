@@ -118,5 +118,6 @@ jobs:
         files: |
           winssh-pageant-${{ inputs.releaseVersion }}_amd64.zip
           winssh-pageant-${{ inputs.releaseVersion }}_386.zip
+          winssh-pageant-${{ inputs.releaseVersion }}_arm64.zip
           winssh-pageant-${{ inputs.releaseVersion }}_amd64.msi
           winssh-pageant-${{ inputs.releaseVersion }}_386.msi
