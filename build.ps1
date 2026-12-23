@@ -34,9 +34,10 @@ if($ver.Length -lt 1)
 {
     $ver = git describe --tags --abbrev=0
 }
-$__ = $ver -match '[a-zA-Z]*(\d+)\.(\d+)'
+$__ = $ver -match '[a-zA-Z]*(\d+)\.(\d+)(?:\.(\d+))?'
 $verMajor = $Matches.1
 $verMinor = $Matches.2
+$verPatch = if ($Matches.3) { $Matches.3 } else { 0 }
 
 $env:path -split ';'
 
@@ -52,7 +53,7 @@ if ($Release)
 |---|---|---|" | Out-File -FilePath checksums.md -Encoding utf8 
 
     Push-Location resources
-    goversioninfo -ver-major ${verMajor} -ver-minor ${verMinor} -product-version ${ver} -product-ver-major ${verMajor} -product-ver-minor ${verMinor} -platform-specific
+    goversioninfo -ver-major ${verMajor} -ver-minor ${verMinor} -ver-patch ${verPatch} -product-version ${ver} -product-ver-major ${verMajor} -product-ver-minor ${verMinor} -product-ver-patch ${verPatch} -platform-specific
     if ($LastExitCode -ne 0) { $returnValue = $LastExitCode }
     Pop-Location
 }
