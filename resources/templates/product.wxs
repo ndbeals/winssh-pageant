@@ -12,7 +12,9 @@
 
     <Product Id="*" UpgradeCode="{{.UpgradeCode}}" Name="{{.Product}}" Version="{{.VersionOk}}" Manufacturer="{{.Company}}" Language="1033">
 
-        <Package InstallerVersion="500" Compressed="yes" Comments="WinSSH-Pageant Installer Package" InstallScope="perUser" />
+        <!-- Installs per-user, see ALLUSERS below. "limited" (or InstallScope="perUser") would keep Windows from ever showing
+             the admin prompt, which it needs to for Program Files, see WixUI_HK.wxs -->
+        <Package InstallerVersion="500" Compressed="yes" Comments="WinSSH-Pageant Installer Package" InstallPrivileges="elevated" />
         <Property Id="ALLUSERS" Secure="yes" Value="2"/>
         <Property Id="MSIINSTALLPERUSER" Secure="yes" Value="1" />
         <Property Id="LAUNCH_APP" Hidden="no" Secure="yes">1</Property>
@@ -27,6 +29,12 @@
             <UpgradeVersion Minimum="{{.VersionOk}}" IncludeMinimum="no" OnlyDetect="yes" Property="NEWERVERSIONDETECTED" />
             <UpgradeVersion Minimum="0.0.0" Maximum="{{.VersionOk}}" IncludeMinimum="yes" IncludeMaximum="yes" Property="OLDERVERSIONBEINGUPGRADED" />
         </Upgrade>
+        <!-- Where the installed version is -->
+        <Property Id="INSTALLEDEXE" Secure="yes">
+            <ComponentSearch Id="InstalledComponent" Guid="{{.Files.GUID}}">
+                <FileSearch Id="InstalledExe" Name="winssh-pageant.exe" />
+            </ComponentSearch>
+        </Property>
         <Condition Message="A newer version of this software is already installed.">NOT NEWERVERSIONDETECTED</Condition>
 
         <Directory Id="TARGETDIR" Name="SourceDir">
@@ -76,11 +84,9 @@
             {{end}}
         </Directory>
 
-        <Property Id="WixShellExecTarget" Value="[#ApplicationFile0]" />
-        <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
-
-        <Property Id="WixQuietExecCmdLine" Value='"taskkill.exe" /F /IM {{ slice (index .Files.Items 0) 3}}'/>
-        <CustomAction Id="AppKill" BinaryKey="WixCA" DllEntry="WixQuietExec" Execute="immediate" Return="ignore" Impersonate="yes" />
+        <Binary Id="actions.js" SourceFile="..\templates\actions.js" />
+        <CustomAction Id="AppKill" BinaryKey="actions.js" JScriptCall="closeRunning" />
+        <CustomAction Id="LaunchApplication" BinaryKey="actions.js" JScriptCall="launch" Return="ignore" />
 
         {{range $i, $e := .InstallHooks}}
         <SetProperty Id="CustomInstallExec{{$i}}" Value="{{$e.CookedCommand}}" Before="CustomInstallExec{{$i}}" Sequence="execute" />
@@ -93,7 +99,7 @@
 
         <InstallExecuteSequence>
             <RemoveExistingProducts After="InstallValidate" />
-            <Custom Action="AppKill" Before="InstallValidate">REMOVE OR REINSTALL</Custom>
+            <Custom Action="AppKill" Before="InstallValidate">NOT UPGRADINGPRODUCTCODE</Custom>
             <Custom Action="LaunchApplication" After="InstallFinalize">((NOT Installed OR REINSTALL) AND NOT REMOVE) AND (<![CDATA[LAUNCH_APP="true" OR LAUNCH_APP=1]]>)</Custom>
 
             {{range $i, $e := .InstallHooks}}
