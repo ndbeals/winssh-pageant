@@ -32,9 +32,9 @@ WinSSH-Pageant now features an MSI installer for easy upgrading and install/unin
  1. Create an appropriate, user-specific autostart entry which you can manage from Task Manager -> Startup tab
  2. Autostart the application after the installer is finished
 
-Both the MSI and winget put `winssh-pageant.exe` in `%LOCALAPPDATA%\Programs\WinSSH-Pageant`.
+Both the MSI and winget put `winssh-pageant.exe` in `%LOCALAPPDATA%\Programs\WinSSH-Pageant` by default.
 
-WinSSH-Pageant takes the place of PuTTY's Pageant, so don't run both. Run it as your normal user, not as administrator (programs which aren't elevated can have trouble reaching an elevated one), and don't install it to Program Files.
+WinSSH-Pageant takes the place of PuTTY's Pageant, so don't run both. Run it as your normal user, not as administrator: programs which aren't elevated can have trouble reaching an elevated one. The installer takes care of that, it never starts WinSSH-Pageant elevated, even if the installer itself is.
 
 ### Prerequisites
 
@@ -51,7 +51,19 @@ This application is now available in the offcial [Microsoft Package Manager: `wi
 
 ## MSI Installer
 
-[Download the latest version from the releases page](https://github.com/ndbeals/winssh-pageant/releases/latest) and install it.
+[Download the latest version from the releases page](https://github.com/ndbeals/winssh-pageant/releases/latest) and double-click it.
+
+You can pick another folder, such as Program Files, for which Windows asks for administrator rights. It is still installed only for you, and not for the other users of the PC. Upgrading suggests the default folder again, so pick yours again to stay there.
+
+If WinSSH-Pageant is running as administrator, the installer can't close it and asks you to. A silent upgrade can't ask, the old one then keeps running until you sign out.
+
+For a silent install to Program Files, run this as administrator:
+
+```
+msiexec /i winssh-pageant.msi /qn ALLUSERS="" INSTALLDIR="C:\Program Files\WinSSH-Pageant"
+```
+
+Upgrade that one as administrator too, otherwise the old `winssh-pageant.exe` stays behind in Program Files. Add `LAUNCH_APP=0` to not start WinSSH-Pageant after installing.
 
 ### Standalone Binary
 

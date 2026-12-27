@@ -44,7 +44,15 @@
          <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3">
             <![CDATA[NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID<>"1"]]>
          </Publish>
-         <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="4">WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"</Publish>
+         <!-- Program Files, which also matches "Program Files (x86)", needs the admin prompt. Windows only shows it with
+              MSIINSTALLPERUSER cleared. The install stays per-user, as ALLUSERS isn't set. Clearing it also changes the default
+              folder, so put the chosen one back. -->
+         <Publish Dialog="InstallDirDlg" Control="Next" Property="ChosenDir" Value="[INSTALLDIR]" Order="4">1</Publish>
+         <Publish Dialog="InstallDirDlg" Control="Next" Property="MSIINSTALLPERUSER" Value="1" Order="5">1</Publish>
+         <Publish Dialog="InstallDirDlg" Control="Next" Property="MSIINSTALLPERUSER" Value="{}" Order="6"><![CDATA[INSTALLDIR ~<< %ProgramFiles OR INSTALLEDEXE ~<< %ProgramFiles]]></Publish>
+         <Publish Dialog="InstallDirDlg" Control="Next" Property="INSTALLDIR" Value="[ChosenDir]" Order="7">1</Publish>
+         <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="INSTALLDIR" Order="8">1</Publish>
+         <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="9">WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"</Publish>
 
          <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1">1</Publish>
          <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2">1</Publish>
