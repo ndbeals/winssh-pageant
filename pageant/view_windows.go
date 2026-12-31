@@ -1,6 +1,7 @@
 package pageant
 
 import (
+	"errors"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -25,6 +26,10 @@ func viewSize(addr uintptr) (int, error) {
 	err := windows.VirtualQuery(addr, (*windows.MemoryBasicInformation)(unsafe.Pointer(&info)), unsafe.Sizeof(info))
 	if err != nil {
 		return 0, err
+	}
+	// Shared memory can be reserved without being usable yet, accessing that would crash us
+	if info.State != windows.MEM_COMMIT {
+		return 0, errors.New("the shared memory isn't committed")
 	}
 	return int(info.RegionSize), nil
 }
