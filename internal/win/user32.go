@@ -18,6 +18,8 @@ var (
 	createWindowEx   = libuser32.NewProc("CreateWindowExW")
 	defWindowProc    = libuser32.NewProc("DefWindowProcW")
 	getMessage       = libuser32.NewProc("GetMessageW")
+	peekMessage      = libuser32.NewProc("PeekMessageW")
+	msgWait          = libuser32.NewProc("MsgWaitForMultipleObjectsEx")
 	translateMessage = libuser32.NewProc("TranslateMessage")
 	dispatchMessage  = libuser32.NewProc("DispatchMessageW")
 	postQuitMessage  = libuser32.NewProc("PostQuitMessage")
@@ -106,6 +108,32 @@ func GetMessage(msg *MSG, hWnd HWND, msgFilterMin, msgFilterMax uint32) BOOL {
 		0)
 
 	return BOOL(ret)
+}
+
+func PeekMessage(msg *MSG, hWnd HWND, msgFilterMin, msgFilterMax, removeMsg uint32) bool {
+	ret, _, _ := syscall.SyscallN(
+		peekMessage.Addr(),
+		uintptr(unsafe.Pointer(msg)),
+		uintptr(hWnd),
+		uintptr(msgFilterMin),
+		uintptr(msgFilterMax),
+		uintptr(removeMsg))
+
+	return ret != 0
+}
+
+// MsgWaitForObject waits until handle is signaled, for which it returns windows.WAIT_OBJECT_0, or there
+// are messages of the kinds in wakeMask, for which it returns windows.WAIT_OBJECT_0 + 1.
+func MsgWaitForObject(handle windows.Handle, wakeMask, flags uint32) uint32 {
+	ret, _, _ := syscall.SyscallN(
+		msgWait.Addr(),
+		1,
+		uintptr(unsafe.Pointer(&handle)),
+		windows.INFINITE,
+		uintptr(wakeMask),
+		uintptr(flags))
+
+	return uint32(ret)
 }
 
 func TranslateMessage(msg *MSG) bool {
