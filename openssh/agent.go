@@ -20,6 +20,12 @@ func QueryAgent(pipeName string, buf []byte) (result []byte, err error) {
 		return genericFail, nil
 	}
 
+	// The Windows agent never answers a message without a type, so don't wait for it
+	if len(buf) <= 4 {
+		log.Printf("message too short: %d bytes", len(buf))
+		return genericFail, nil
+	}
+
 	start := time.Now()
 	conn, err := winio.DialPipe(pipeName, nil)
 	if err != nil {
