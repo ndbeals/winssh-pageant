@@ -228,9 +228,16 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 
 			return 1
 		}
-	case win.WM_DESTROY, win.WM_CLOSE, win.WM_QUIT, win.WM_QUERYENDSESSION:
-		{ // Handle system shutdowns and process sigterms etc
+	case win.WM_DESTROY, win.WM_CLOSE, win.WM_QUIT:
+		{ // Handle process sigterms etc
 			win.PostQuitMessage(0)
+			return 0
+		}
+	case win.WM_ENDSESSION:
+		{ // wParam is 0 if the shutdown or sign-out was cancelled, then keep running
+			if wParam != 0 {
+				win.PostQuitMessage(0)
+			}
 			return 0
 		}
 	}
