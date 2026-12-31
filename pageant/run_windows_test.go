@@ -49,6 +49,25 @@ func TestViewSize(t *testing.T) {
 	}
 }
 
+// Accessing memory which is only reserved crashes the process.
+func TestViewSizeReserved(t *testing.T) {
+	const secReserve = 0x4000000
+	mapping, err := windows.CreateFileMapping(windows.InvalidHandle, nil, windows.PAGE_READWRITE|secReserve, 0, 8192, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(mapping)
+	addr, err := windows.MapViewOfFile(mapping, windows.FILE_MAP_WRITE, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.UnmapViewOfFile(addr)
+
+	if size, err := viewSize(addr); err == nil {
+		t.Errorf("viewSize() of reserved memory = %d, want an error", size)
+	}
+}
+
 func TestPipeUsername(t *testing.T) {
 	name, err := pipeUsername()
 	if err != nil {
