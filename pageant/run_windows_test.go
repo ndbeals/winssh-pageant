@@ -6,6 +6,7 @@ import (
 	"io"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -122,8 +123,13 @@ func TestCopyData(t *testing.T) {
 	reply := prefixed(20000)
 	requests := make(chan []byte, 1)
 	slow := []byte{0, 0, 0, 1, 13}
+	concurrent := []byte{0, 0, 0, 1, 14}
 	release := make(chan struct{})
 	p := New("", false, func(_ *Pageant, request []byte) ([]byte, error) {
+		if bytes.Equal(request, concurrent) {
+			time.Sleep(300 * time.Millisecond)
+			return reply, nil
+		}
 		requests <- append([]byte(nil), request...)
 		if bytes.Equal(request, slow) {
 			<-release
@@ -224,5 +230,21 @@ func TestCopyData(t *testing.T) {
 		if got := <-slowResult; got.ret != 1 || !bytes.Equal(got.view[:len(reply)], reply) {
 			t.Errorf("slow request: SendMessage = %d, shared memory starts %x", got.ret, got.view[:8])
 		}
+	})
+
+	// More than Windows allows to be nested
+	t.Run("many requests at once", func(t *testing.T) {
+		var clients sync.WaitGroup
+		for i := uint32(0); i < 40; i++ {
+			size := 65536 + i*4096
+			clients.Add(1)
+			go func() {
+				defer clients.Done()
+				if ret, view := send(t, size, concurrent); ret != 1 || !bytes.Equal(view[:len(reply)], reply) {
+					t.Errorf("SendMessage = %d, shared memory starts %x", ret, view[:8])
+				}
+			}()
+		}
+		clients.Wait()
 	})
 }

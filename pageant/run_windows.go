@@ -238,8 +238,16 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 	return win.DefWindowProc(hWnd, message, wParam, lParam)
 }
 
-// peekedMsg isn't on the stack because that can move while PeekMessage calls wndProc.
-var peekedMsg win.MSG
+// Windows fails messages which are nested more than about 30 deep. Past this many requests the others
+// wait for their turn instead.
+const maxNestedRequests = 10
+
+var (
+	// Both are only used by the thread of the window.
+	nestedRequests int
+	// not on the stack because that can move while PeekMessage calls wndProc
+	peekedMsg win.MSG
+)
 
 // handleResponsively calls the request handler, and lets the window answer other messages until it is done.
 // The agent can take a minute if it asks the user something, and Windows and other programs send messages
@@ -259,7 +267,10 @@ func (p *Pageant) handleResponsively(request []byte) (result []byte, err error) 
 		result, err = p.PageantRequestHandler(p, request)
 	}()
 
-	for win.MsgWaitForObject(done, win.QS_SENDMESSAGE, win.MWMO_INPUTAVAILABLE) == windows.WAIT_OBJECT_0+1 {
+	nestedRequests++
+	defer func() { nestedRequests-- }()
+	for nestedRequests < maxNestedRequests &&
+		win.MsgWaitForObject(done, win.QS_SENDMESSAGE, win.MWMO_INPUTAVAILABLE) == windows.WAIT_OBJECT_0+1 {
 		win.PeekMessage(&peekedMsg, 0, 0, 0, win.PM_NOREMOVE|win.PM_QS_SENDMESSAGE)
 	}
 	// request is in shared memory, which has to stay mapped until the handler returns
