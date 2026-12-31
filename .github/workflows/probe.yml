@@ -1,0 +1,22 @@
+name: Probe
+on:
+  push:
+    branches: [ 'probe/**' ]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version: stable
+    - shell: bash
+      run: |
+        for i in 1 2 3 4 5 6 7 8; do go test -count=1 ./pageant; GOARCH=386 go test -count=1 ./pageant; done
+    - shell: bash
+      run: |
+        sed -i 's/maxNestedRequests = 10/maxNestedRequests = 1000/' pageant/run_windows.go
+        ! go test -count=1 -run TestCopyData ./pageant
