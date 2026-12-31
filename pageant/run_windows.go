@@ -215,7 +215,7 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 			debug.Printf("WM_COPYDATA: request %s, shared memory %d bytes", debug.Message(request), size)
 
 			// Query the windows OpenSSH agent via the windows named pipe
-			result, err := p.PageantRequestHandler(p, request)
+			result, err := p.handleResponsively(request)
 			if err != nil {
 				log.Printf("Error in PageantRequestHandler: %+v\n", err)
 				return 0
@@ -236,6 +236,35 @@ func (p *Pageant) wndProc(hWnd win.HWND, message uint32, wParam uintptr, lParam 
 	}
 
 	return win.DefWindowProc(hWnd, message, wParam, lParam)
+}
+
+// peekedMsg isn't on the stack because that can move while PeekMessage calls wndProc.
+var peekedMsg win.MSG
+
+// handleResponsively calls the request handler, and lets the window answer other messages until it is done.
+// The agent can take a minute if it asks the user something, and Windows and other programs send messages
+// to every window and wait for the answer, so they would all hang for as long.
+// Requests which come in meanwhile are handled inside this call, so it also takes until those are done.
+func (p *Pageant) handleResponsively(request []byte) (result []byte, err error) {
+	done, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(done)
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		defer windows.SetEvent(done)
+		result, err = p.PageantRequestHandler(p, request)
+	}()
+
+	for win.MsgWaitForObject(done, win.QS_SENDMESSAGE, win.MWMO_INPUTAVAILABLE) == windows.WAIT_OBJECT_0+1 {
+		win.PeekMessage(&peekedMsg, 0, 0, 0, win.PM_NOREMOVE|win.PM_QS_SENDMESSAGE)
+	}
+	// request is in shared memory, which has to stay mapped until the handler returns
+	<-finished
+	return result, err
 }
 
 func capiObfuscateString(realname string) string {
