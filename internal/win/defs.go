@@ -8,8 +8,8 @@ const (
 	WM_COPYDATA           = 74
 	WM_DESTROY            = 2
 	WM_CLOSE              = 16
-	WM_QUERYENDSESSION    = 17
 	WM_QUIT               = 18
+	WM_ENDSESSION         = 22
 	WS_EX_TOOLWINDOW      = 0x00000080
 	WS_EX_APPWINDOW       = 0x00040000
 	ATTACH_PARENT_PROCESS = uintptr(^uint32(0)) // (DWORD)-1
