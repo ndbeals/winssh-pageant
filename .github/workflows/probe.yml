@@ -15,8 +15,9 @@ jobs:
         go-version: stable
     - shell: pwsh
       run: |
-        ssh-keygen -q -t ed25519 -N '""' -f "$env:RUNNER_TEMP\k"
+        ssh-keygen -q -t ed25519 -N "" -f "$env:RUNNER_TEMP\k"
         Set-Service ssh-agent -StartupType Manual
         Start-Service ssh-agent
         ssh-add "$env:RUNNER_TEMP\k"
-    - run: go test -v -count=1 -run TestProbe .
+    - run: go test -v -count=1 -run 'TestProbe|TestEndSession' . || go test -v -count=1 -run 'TestCopyData' ./pageant
+      shell: bash

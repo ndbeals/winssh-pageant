@@ -20,6 +20,7 @@ var (
 	kernel32                = windows.NewLazySystemDLL("kernel32.dll")
 	procCreatePseudoConsole = kernel32.NewProc("CreatePseudoConsole")
 	procClosePseudoConsole  = kernel32.NewProc("ClosePseudoConsole")
+	procSendMessage         = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW")
 )
 
 // buildPageant builds winssh-pageant the way releases are built, without a console of its own.
@@ -144,6 +145,45 @@ func TestClosingParentConsole(t *testing.T) {
 				t.Errorf("running after its parent's console closed = %v, want %v", survived, tt.survives)
 			}
 		})
+	}
+}
+
+// Windows asks every program whether the session can end, and then tells them whether it does. Another
+// program can cancel the shutdown in between, and winssh-pageant has to survive that.
+func TestEndSession(t *testing.T) {
+	const (
+		queryEndSession = 0x11
+		endSession      = 0x16
+	)
+	startPageant(t, buildPageant(t))
+	window := windows.HWND(pageantWindow())
+	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, windowPID(t, window))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+
+	steps := []struct {
+		name            string
+		message, wParam uintptr
+		result          uintptr
+		exits           bool
+	}{
+		{"asked to end the session", queryEndSession, 0, 1, false},
+		{"session doesn't end", endSession, 0, 0, false},
+		{"session ends", endSession, 1, 0, true},
+	}
+	for _, step := range steps {
+		if result, _, _ := procSendMessage.Call(uintptr(window), step.message, step.wParam, 0); result != step.result {
+			t.Errorf("%s: SendMessage = %d, want %d", step.name, result, step.result)
+		}
+		event, err := windows.WaitForSingleObject(process, 2000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exited := event == windows.WAIT_OBJECT_0; exited != step.exits {
+			t.Fatalf("%s: exited = %v, want %v", step.name, exited, step.exits)
+		}
 	}
 }
 
