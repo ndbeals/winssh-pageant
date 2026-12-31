@@ -6,6 +6,7 @@ import (
 	"io"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -17,7 +18,11 @@ import (
 	"github.com/ndbeals/winssh-pageant/internal/win"
 )
 
-var procSendMessage = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW")
+var (
+	user32                 = windows.NewLazySystemDLL("user32.dll")
+	procSendMessage        = user32.NewProc("SendMessageW")
+	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
+)
 
 func mapMemory(t *testing.T, size uint32, name *uint16) uintptr {
 	t.Helper()
@@ -136,8 +141,18 @@ func TestCopyData(t *testing.T) {
 	// longer than an 8 KiB mapping, and than the limit on requests
 	reply := prefixed(20000)
 	requests := make(chan []byte, 1)
+	slow := []byte{0, 0, 0, 1, 13}
+	concurrent := []byte{0, 0, 0, 1, 14}
+	release := make(chan struct{})
 	p := New("", false, func(_ *Pageant, request []byte) ([]byte, error) {
+		if bytes.Equal(request, concurrent) {
+			time.Sleep(300 * time.Millisecond)
+			return reply, nil
+		}
 		requests <- append([]byte(nil), request...)
+		if bytes.Equal(request, slow) {
+			<-release
+		}
 		return reply, nil
 	})
 	go p.Run()
@@ -148,6 +163,30 @@ func TestCopyData(t *testing.T) {
 			t.Fatal("no Pageant window")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+
+	send := func(t *testing.T, size uint32, request []byte) (ret uintptr, view []byte) {
+		name := fmt.Sprintf("PageantRequestTest%d", size)
+		wideName, err := windows.UTF16PtrFromString(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := mapMemory(t, size, wideName)
+		view = unsafe.Slice((*byte)(unsafe.Pointer(addr)), size)
+		copy(view, request)
+
+		ansiName, err := windows.BytePtrFromString(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := copyDataStruct{
+			dwData: agentCopyDataID,
+			cbData: uint32(len(name) + 1),
+			lpData: uintptr(unsafe.Pointer(ansiName)),
+		}
+		ret, _, _ = procSendMessage.Call(uintptr(window), win.WM_COPYDATA, 0, uintptr(unsafe.Pointer(&data)))
+		runtime.KeepAlive(ansiName)
+		return ret, view
 	}
 
 	request := []byte{0, 0, 0, 1, 11}
@@ -162,26 +201,7 @@ func TestCopyData(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprint(tt.size), func(t *testing.T) {
-			name := fmt.Sprintf("PageantRequestTest%d", tt.size)
-			wideName, err := windows.UTF16PtrFromString(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			addr := mapMemory(t, tt.size, wideName)
-			view := unsafe.Slice((*byte)(unsafe.Pointer(addr)), tt.size)
-			copy(view, request)
-
-			ansiName, err := windows.BytePtrFromString(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			data := copyDataStruct{
-				dwData: agentCopyDataID,
-				cbData: uint32(len(name) + 1),
-				lpData: uintptr(unsafe.Pointer(ansiName)),
-			}
-			ret, _, _ := procSendMessage.Call(uintptr(window), win.WM_COPYDATA, 0, uintptr(unsafe.Pointer(&data)))
-			runtime.KeepAlive(ansiName)
+			ret, view := send(t, tt.size, request)
 			if ret != 1 {
 				t.Fatalf("SendMessage = %d, want 1", ret)
 			}
@@ -194,4 +214,56 @@ func TestCopyData(t *testing.T) {
 			}
 		})
 	}
+
+	// While the agent asks the user something, other programs still have to get answers from the window
+	t.Run("during a slow request", func(t *testing.T) {
+		type result struct {
+			ret  uintptr
+			view []byte
+		}
+		slowResult := make(chan result, 1)
+		go func() {
+			ret, view := send(t, 65536, slow)
+			slowResult <- result{ret, view}
+		}()
+		if got := <-requests; !bytes.Equal(got, slow) {
+			t.Fatalf("handler got %x, want %x", got, slow)
+		}
+
+		const abortIfHung = 2
+		answered, _, err := procSendMessageTimeout.Call(uintptr(window), 0, 0, 0, abortIfHung, 5000, 0)
+		if answered == 0 {
+			t.Errorf("the window doesn't answer: %v", err)
+		} else if ret, view := send(t, 262144, request); ret != 1 || !bytes.Equal(view[:len(reply)], reply) {
+			t.Errorf("second request: SendMessage = %d, shared memory starts %x", ret, view[:8])
+		} else {
+			<-requests
+		}
+
+		select {
+		case <-slowResult:
+			t.Error("the slow request returned before its handler")
+		default:
+		}
+		close(release)
+		if got := <-slowResult; got.ret != 1 || !bytes.Equal(got.view[:len(reply)], reply) {
+			t.Errorf("slow request: SendMessage = %d, shared memory starts %x", got.ret, got.view[:8])
+		}
+	})
+
+	// More than Windows allows to be nested
+	t.Run("many requests at once", func(t *testing.T) {
+		var clients sync.WaitGroup
+		for i := uint32(0); i < 40; i++ {
+			size := 65536 + i*4096
+			clients.Add(1)
+			go func() {
+				defer clients.Done()
+				if ret, view := send(t, size, concurrent); ret != 1 || !bytes.Equal(view[:len(reply)], reply) {
+					t.Errorf("SendMessage = %d, shared memory starts %x", ret, view[:8])
+				}
+			}()
+		}
+		clients.Wait()
+	})
 }
