@@ -1,0 +1,22 @@
+name: Probe
+on:
+  push:
+    branches: [ 'probe/**' ]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version: stable
+    - shell: pwsh
+      run: |
+        ssh-keygen -q -t ed25519 -N "" -f "$env:RUNNER_TEMP\k"
+        Set-Service ssh-agent -StartupType Manual
+        Start-Service ssh-agent
+        ssh-add "$env:RUNNER_TEMP\k"
+    - run: go test -v -count=1 -timeout 8m -run TestProbe .
